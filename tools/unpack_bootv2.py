@@ -27,4 +27,3 @@ for name, sz in parts:
 with open(f'{out}/header.txt', 'w') as f:
     for k, v in info.items():
         f.write(f'{k}: {v}\n')
-print(open(f'{out}/header.txt').read())

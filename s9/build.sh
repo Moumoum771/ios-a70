@@ -18,7 +18,8 @@ OBJCOPY=${CROSS}objcopy
 READELF=${CROSS}readelf
 NM=${CROSS}nm
 STOCK_BOOT=${STOCK_BOOT:-../ZTO-G9600ZHU9FVF2/boot.img}
-CFLAGS="-O2 -ffreestanding -nostdlib -fno-pic -mgeneral-regs-only -mstrict-align -fno-stack-protector -fno-tree-loop-distribute-patterns -Wall -Wextra"
+# -w: this build emits errors only, never warnings or progress.
+CFLAGS="-O2 -ffreestanding -nostdlib -fno-pic -mgeneral-regs-only -mstrict-align -fno-stack-protector -fno-tree-loop-distribute-patterns -w"
 
 STAGE=${1:-m2}
 case $STAGE in
@@ -81,11 +82,8 @@ mkbootimg --header_version 0 --kernel out/Image.gz-dtb --ramdisk out/ramdisk.cpi
 
 # Host render of the M1 screen layout (fake probe values) for a quick look.
 if [ "$STAGE" = m1 ]; then
-	gcc -O1 -Wall -o out/host_test shim/host_test.c shim/fb.c shim/screen.c
+	gcc -O1 -w -o out/host_test shim/host_test.c shim/fb.c shim/screen.c
 	./out/host_test out/m1-preview.ppm && python3 -I tools/ppm2png.py out/m1-preview.ppm out/m1-preview.png 2
 	rm -f out/m1-preview.ppm
 fi
 cp out/boot.img "out/boot-$STAGE.img"
-
-ls -l out/Image out/boot.img out/boot.tar.md5
-sha256sum out/boot.img

@@ -35,15 +35,12 @@ def main():
         if b'qcom,msm-id\0' in dtb:
             out += dtb
             kept += 1
-        else:
-            print(f'skip blob at +{off:#x} ({total} bytes, no qcom,msm-id)')
         off += total
     if off != len(tail):
         sys.exit(f'unexpected data after the DTBs at +{off:#x}')
     if not kept:
         sys.exit('no DTBs found')
     open(sys.argv[2], 'wb').write(out)
-    print(f'{kept} DTBs, {len(out)} bytes -> {sys.argv[2]}')
 
 
 if __name__ == '__main__':

@@ -32,6 +32,13 @@ import glob, os, plistlib, shutil, sys
 BUILD, VERSION = '20H392', '16.7.16'
 MOBILE = 501
 
+VERBOSE = '-v' in sys.argv or '--verbose' in sys.argv
+
+
+def log(*args):
+    if VERBOSE:
+        print(*args)
+
 
 def load(path):
     with open(path, 'rb') as f:
@@ -51,7 +58,7 @@ def merge_pref(root, name, values):
     data = load(path) if os.path.exists(path) else {}
     data.update(values)
     save(path, data, MOBILE, MOBILE, 0o600)
-    print('pref', name, sorted(values))
+    log('pref', name, sorted(values))
 
 
 def launchd(root):
@@ -68,7 +75,7 @@ def launchd(root):
     for k in removed:
         del jobs[k]
     save(path, plist, st.st_uid, st.st_gid, st.st_mode & 0o7777)
-    print(f'launchd.plist: {renamed} _PanicOnCrash renamed, {len(removed)} CommCenter jobs removed')
+    log(f'launchd.plist: {renamed} _PanicOnCrash renamed, {len(removed)} CommCenter jobs removed')
 
 
 def containers(root):
@@ -79,7 +86,7 @@ def containers(root):
             os.makedirs(d)
             os.chown(d, uid, uid)
             os.chmod(d, 0o755)
-            print('mkdir', d)
+            log('mkdir', d)
 
 
 def find_container(root, kind, identifier):
@@ -93,7 +100,7 @@ def find_container(root, kind, identifier):
 def activation(root):
     c = find_container(root, 'Data/System', 'com.apple.mobileactivationd')
     if c is None:
-        print('warning: no mobileactivationd system container in the image; skipped data ark')
+        log('warning: no mobileactivationd system container in the image; skipped data ark')
         return
     d = os.path.join(c, 'Library/internal')
     os.makedirs(d, exist_ok=True)
@@ -104,7 +111,7 @@ def activation(root):
         '-BuildVersion': BUILD, '-ProductVersion': VERSION,
         '-DataMigrationCompleted': True, '-PreSydroDataMigrationCompleted': True,
     }, MOBILE, MOBILE, 0o600)
-    print('data ark', d)
+    log('data ark', d)
 
 
 def audio(root):
@@ -113,19 +120,20 @@ def audio(root):
     if os.path.exists(src):
         os.makedirs(dst_dir, exist_ok=True)
         shutil.move(src, dst_dir)
-        print('VirtualAudio.plugin disabled')
+        log('VirtualAudio.plugin disabled')
     for conf in glob.glob(os.path.join(root, 'System/Library/Frameworks/MediaToolbox.framework/*/SubServerConfiguration.plist')):
         st = os.stat(conf)
         data = load(conf)
         data['StartRecorderServer'] = False
         save(conf, data, st.st_uid, st.st_gid, st.st_mode & 0o7777, plistlib.FMT_XML)
-        print('StartRecorderServer off', os.path.relpath(conf, root))
+        log('StartRecorderServer off', os.path.relpath(conf, root))
 
 
 def main():
-    if len(sys.argv) != 2 or not os.path.isdir(os.path.join(sys.argv[1], 'System/Library/xpc')):
+    args = [a for a in sys.argv[1:] if a not in ('-v', '--verbose')]
+    if len(args) != 1 or not os.path.isdir(os.path.join(args[0], 'System/Library/xpc')):
         sys.exit(__doc__)
-    root = sys.argv[1]
+    root = args[0]
     launchd(root)
     containers(root)
     activation(root)

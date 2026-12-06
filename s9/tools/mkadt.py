@@ -69,7 +69,8 @@ def d22ap_product(path=D22AP_ADT):
     """/product properties of the real D22AP tree, without the syscfg
     placeholders iBoot would fill in (flag bit set) and the node bookkeeping."""
     if not os.path.exists(path):
-        print(f'warning: {path} missing, no /product node', file=sys.stderr)
+        if '-v' in sys.argv or '--verbose' in sys.argv:
+            print(f'warning: {path} missing, no /product node', file=sys.stderr)
         return None
     root, _ = adt.parse(open(path, 'rb').read())
     for c in root.children:
@@ -272,4 +273,5 @@ if __name__ == '__main__':
     open(sys.argv[1], 'wb').write(blob)
     if '--dump' in sys.argv:
         adt.dump(adt.parse(blob)[0])
-    print(f'{sys.argv[1]}: {len(blob)} bytes', file=sys.stderr)
+    if '-v' in sys.argv or '--verbose' in sys.argv:
+        print(f'{sys.argv[1]}: {len(blob)} bytes', file=sys.stderr)

@@ -18,7 +18,8 @@ OBJCOPY=${CROSS}objcopy
 READELF=${CROSS}readelf
 NM=${CROSS}nm
 STOCK_BOOT=${STOCK_BOOT:-../boot_a70.img}
-CFLAGS="-O2 -ffreestanding -nostdlib -fno-pic -mgeneral-regs-only -mstrict-align -fno-stack-protector -fno-tree-loop-distribute-patterns -Wall -Wextra"
+# -w: this build emits errors only, never warnings or progress.
+CFLAGS="-O2 -ffreestanding -nostdlib -fno-pic -mgeneral-regs-only -mstrict-align -fno-stack-protector -fno-tree-loop-distribute-patterns -w"
 
 STAGE=${1:-m2}
 case $STAGE in
@@ -60,8 +61,8 @@ elif [ -f "$STOCK_BOOT" ]; then
 	python3 -I tools/extract-stock-dtbs.py "$STOCK_BOOT" dtb/stock-dtbs.bin
 	cat out/Image.gz dtb/stock-dtbs.bin > out/Image.gz-dtb
 else
-	echo "warning: no dtb found, Image.gz left without appended dtb" >&2
-	cp out/Image.gz out/Image.gz-dtb
+	echo "error: no dtb found (need dtb/stock-dtbs.bin, ../dtb/a70q.dtb or \$STOCK_BOOT)" >&2
+	exit 1
 fi
 
 # Ramdisk: the XNU payload for m4; otherwise an empty newc cpio
@@ -81,5 +82,3 @@ mkbootimg --header_version 0 --kernel out/Image.gz-dtb --ramdisk out/ramdisk.cpi
 (cd out && tar -H ustar -cf boot.tar boot.img && md5sum -t boot.tar >> boot.tar && mv boot.tar boot.tar.md5)
 
 cp out/boot.img "out/boot-$STAGE.img"
-ls -l out/Image out/boot.img out/boot.tar.md5
-sha256sum out/boot.img
