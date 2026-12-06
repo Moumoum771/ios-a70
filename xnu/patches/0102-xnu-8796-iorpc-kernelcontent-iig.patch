@@ -1,0 +1,41 @@
+From 0102 Mon Sep 17 00:00:00 2001
+Subject: [PATCH] iokit: accept the IORPC.kernelContent field of Xcode 16+ iig
+
+xnu-8796's struct IORPC has four fields. The DriverKit interface
+generator shipped with Xcode 16 and later emits implementations that
+reference rpc.kernelContent, which breaks the kernel build on current
+macOS runners with "no member named 'kernelContent' in 'IORPC'".
+
+Add the field, kernel-only and in the same position as newer XNU. This
+tree locates the message with IORPCMessageFromMach(rpc.message, false),
+so nothing here reads it; it only lets the generated DriverKit stubs
+compile. DriverKit services are not used on these devices.
+
+diff --git a/iokit/DriverKit/IORPC.h b/iokit/DriverKit/IORPC.h
+--- a/iokit/DriverKit/IORPC.h
++++ b/iokit/DriverKit/IORPC.h
+@@ -222,6 +222,10 @@
+ struct IORPC {
+ 	IORPCMessageMach * message;
+ 	IORPCMessageMach * reply;
+ 	uint32_t           sendSize;
+ 	uint32_t           replySize;
++#ifdef KERNEL
++	/* Xcode 16+ iig emits code that references this field. */
++	IORPCMessage     * kernelContent;
++#endif /* KERNEL */
+ };
+diff --git a/iokit/IOKit/IORPC.h b/iokit/IOKit/IORPC.h
+--- a/iokit/IOKit/IORPC.h
++++ b/iokit/IOKit/IORPC.h
+@@ -222,6 +222,10 @@
+ struct IORPC {
+ 	IORPCMessageMach * message;
+ 	IORPCMessageMach * reply;
+ 	uint32_t           sendSize;
+ 	uint32_t           replySize;
++#ifdef KERNEL
++	/* Xcode 16+ iig emits code that references this field. */
++	IORPCMessage     * kernelContent;
++#endif /* KERNEL */
+ };
