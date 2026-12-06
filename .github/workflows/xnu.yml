@@ -41,6 +41,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          show-progress: false
 
       # ---------------------------------------------------------
       # Fetch and patch darwin-xnu-build
@@ -52,7 +54,7 @@ jobs:
           set -euo pipefail
 
           git init -q dxb
-          git -C dxb fetch -q --depth 1 "$DXB_REPO" "$DXB_SHA"
+          git -C dxb fetch -q --no-progress --depth 1 "$DXB_REPO" "$DXB_SHA"
           git -C dxb checkout -q FETCH_HEAD
 
           cp xnu/patches/*.patch xnu/patches/*.sh dxb/patches/
@@ -66,6 +68,9 @@ jobs:
           # Reduce normal build output.
           s = s.replace("VERBOSE=YES", "VERBOSE=NO")
           s = s.replace("CONCISE=0", "CONCISE=1")
+          s = s.replace("git clone ", "git clone -q ")
+          s = s.replace("git fetch ", "git fetch -q ")
+          s = s.replace("git checkout ", "git checkout -q ")
 
           # Add plain arm64 to libfirehose_kernel for SWEET.
           old_arch = 'ARCHS="x86_64 arm64e" VALID_ARCHS="x86_64 arm64e"'
@@ -77,6 +82,16 @@ jobs:
               )
 
           s = s.replace(old_arch, new_arch, 1)
+
+          # Suppress XNU compiler warnings via MakeInc.def.
+          incflags_line = 'sed -i \'\' \'s|^\\(INCFLAGS_SDK[[:space:]]*=\\) -I$(SDKROOT)/usr/local/include/\\(kernel\\)\\{0,1\\}|\\1 -I$(FAKEROOT_DIR)/usr/local/include/kernel|\' "${WORK_DIR}/xnu/makedefs/MakeInc.def"'
+          if incflags_line not in s:
+              raise SystemExit("ERROR: INCFLAGS_SDK sed line not found in build.sh")
+          s = s.replace(
+              incflags_line,
+              incflags_line + '\n    printf \'\\nCFLAGS += -w\\nCXXFLAGS += -w\\n\' >> "${WORK_DIR}/xnu/makedefs/MakeInc.def"',
+              1,
+          )
 
           # Locate the existing fakeroot include-path configuration.
           lines = s.splitlines(keepends=True)
@@ -119,24 +134,12 @@ jobs:
               indent + "else\n",
               indent + '    printf \'\\nOTHER_CFLAGS = -isystem %s -include stdatomic.h\\n\' "${CLANG_RESOURCE_INCLUDE}" >> "${ATOMIC_XCCONFIG}"\n',
               indent + "fi\n",
-              indent + 'echo "Configured C11 atomics: ${CLANG_RESOURCE_INCLUDE}"\n',
           ]
 
           lines[index + 1:index + 1] = injected
 
           p.write_text("".join(lines))
-
-          print("Build script modifications applied successfully.")
           PY
-
-          echo "=== Architecture modification ==="
-          grep -n 'arm64e arm64' dxb/build.sh
-
-          echo "=== Atomic compatibility modification ==="
-          grep -n 'CLANG_RESOURCE_INCLUDE' dxb/build.sh
-
-          echo "=== Available patches ==="
-          ls dxb/patches
 
       # ---------------------------------------------------------
       # Quiet compiler output
@@ -150,17 +153,13 @@ jobs:
           # -quiet suppresses normal Xcode build output.
           # Preserve target-specific compiler flags.
           sed -i '' \
-            -e 's/xcodebuild /xcodebuild -quiet GCC_WARN_INHIBIT_ALL_WARNINGS=YES /g' \
+            -e 's/xcodebuild /xcodebuild -quiet GCC_WARN_INHIBIT_ALL_WARNINGS=YES OTHER_LDFLAGS=-Wl,-w /g' \
             -e 's/VERBOSE=YES/VERBOSE=NO/g' \
             -e 's/CONCISE=0/CONCISE=1/g' \
             dxb/build.sh
 
-          echo "Configured quiet Xcode builds."
-
-          grep -n 'xcodebuild -quiet' dxb/build.sh
-
       # ---------------------------------------------------------
-      # Dependencies and Xcode
+      # Dependencies and toolchain
       # ---------------------------------------------------------
 
       - name: Dependencies and toolchain
@@ -168,35 +167,28 @@ jobs:
         run: |
           set -euo pipefail
 
-          brew install jq gum bash cmake ninja
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          export HOMEBREW_NO_INSTALL_CLEANUP=1
+          export HOMEBREW_NO_ENV_HINTS=1
+
+          if ! brew_out=$(brew install -q jq gum bash cmake ninja 2>&1); then
+            printf '%s\n' "$brew_out" >&2
+            exit 1
+          fi
 
           # build.sh checks for xcodes even though Xcode is preinstalled.
           printf '#!/bin/sh\nexit 0\n' | sudo tee /usr/local/bin/xcodes >/dev/null
           sudo chmod +x /usr/local/bin/xcodes
 
-          sw_vers
-          ls -d /Applications/Xcode*.app
-
           XC=$(ls -d /Applications/Xcode_*.app | sort -V | head -1)
 
           echo "DEVELOPER_DIR=$XC/Contents/Developer" >> "$GITHUB_ENV"
 
-          sudo xcode-select -s "$XC"
-
-          xcodebuild -version
-          xcrun --find iig
-
-          # Verify Clang atomic headers.
-          echo "=== Clang resource headers ==="
+          sudo xcode-select -s "$XC" >/dev/null
 
           RESOURCE_DIR=$(xcrun --sdk macosx clang -print-resource-dir)
 
           test -f "$RESOURCE_DIR/include/stdatomic.h"
-
-          echo "Found: $RESOURCE_DIR/include/stdatomic.h"
-
-          # Verify C11 atomic declarations work with -nostdinc.
-          echo "=== C11 atomic sanity test ==="
 
           cat > /tmp/atomic_test.c <<'EOF'
           #include <stdatomic.h>
@@ -214,8 +206,6 @@ jobs:
             -isystem "$RESOURCE_DIR/include" \
             -fsyntax-only /tmp/atomic_test.c
 
-          echo "C11 atomics: OK"
-
       # ---------------------------------------------------------
       # Build XNU
       # ---------------------------------------------------------
@@ -226,10 +216,67 @@ jobs:
           MAKEFLAGS: ${{ inputs.keep_going == 'false' && '-s' || '-ks' }}
           NINJA_STATUS: ""
         run: |
-          bash build.sh
+          python3 - <<'PY'
+          import re
+          import subprocess
+          import sys
+
+          ansi_re = re.compile(r"\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))")
+          err_re = re.compile(
+              r"(?:^|:\d+:\d+: |:\d+: )(?:fatal )?error:"
+              r"|^(?:clang(?:\+\+)?|ld|mig|iig|ctfconvert|ctfmerge|xcodebuild|ninja|make(?:\[\d+\])?): .*(?:error:|fatal|failed|\*\*\*)"
+              r"|^make(?:\[\d+\])?: \*\*\*"
+              r"|^Undefined symbols"
+              r"|^\*\* BUILD FAILED \*\*"
+              r"|^ERROR:"
+              r"|^Command .+ failed"
+              r"|^fatal:"
+          )
+          skip_patch_re = re.compile(r"Skipping patch ")
+          skip_patch_cont_re = re.compile(
+              r"^(?:"
+              r"error: (?:patch failed:|.*(?:patch does not apply|already exists in working directory)$)"
+              r"|Hunk #\d+ FAILED at \d+"
+              r"|\d+ out of \d+ hunks? FAILED"
+              r"|Reversed \(or previously applied\) patch detected"
+              r")"
+          )
+
+          proc = subprocess.Popen(
+              ["bash", "build.sh"],
+              stdout=subprocess.PIPE,
+              stderr=subprocess.STDOUT,
+              text=True,
+              bufsize=1,
+              errors="replace",
+          )
+
+          printed = 0
+          in_skip_patch = False
+
+          for raw in proc.stdout:
+              clean = ansi_re.sub("", raw.rstrip("\r\n"))
+
+              if skip_patch_re.match(clean):
+                  in_skip_patch = True
+                  continue
+              if in_skip_patch:
+                  if skip_patch_cont_re.match(clean) or clean.startswith("    "):
+                      continue
+                  in_skip_patch = False
+
+              if err_re.search(clean):
+                  print(clean, flush=True)
+                  printed += 1
+
+          rc = proc.wait()
+          if rc != 0 and printed == 0:
+              print(f"ERROR: build.sh failed with exit code {rc}", file=sys.stderr)
+          sys.exit(rc)
+          PY
 
       # ---------------------------------------------------------
-      # Package build tree for local compilation
+      # Package build tree for local compiles
       # ---------------------------------------------------------
 
       - name: Package build tree for local compiles
@@ -242,7 +289,7 @@ jobs:
 
           cp -R \
             "$SDK/System/Library/Frameworks/Kernel.framework/Versions/A/PrivateHeaders/platform" \
-            sdk-kernel-platform/ || true
+            sdk-kernel-platform/ 2>/dev/null || true
 
           tar czf buildtree.tgz \
             --exclude='*.o' \
@@ -255,14 +302,13 @@ jobs:
             -C dxb build/xnu.obj fakeroot/usr/local/include xnu \
             -C .. sdk-kernel-platform
 
-          ls -lh buildtree.tgz
-
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: xnu-buildtree
           path: buildtree.tgz
           retention-days: 7
+          if-no-files-found: ignore
 
       # ---------------------------------------------------------
       # Inspect closed KDK support libraries
@@ -274,16 +320,10 @@ jobs:
         run: |
           mkdir -p out/kdk-libs
 
-          FOUND=0
-
           for lib in /Library/Developer/KDKs/*/System/Library/KernelSupport/lib*.a; do
             [ -f "$lib" ] || continue
 
-            FOUND=1
-
             b=$(basename "$lib" .a)
-
-            echo "Inspecting $lib"
 
             ar t "$lib" \
               > "out/kdk-libs/$b.members.txt" 2>&1 || true
@@ -294,12 +334,6 @@ jobs:
             lipo -info "$lib" \
               >> out/kdk-libs/arch.txt 2>&1 || true
           done
-
-          if [ "$FOUND" -eq 0 ]; then
-            echo "No installed KDK support libraries found."
-          fi
-
-          ls -la out/kdk-libs
 
       # ---------------------------------------------------------
       # Collect kernel artifacts
@@ -313,14 +347,13 @@ jobs:
 
           cp -R dxb/fakeroot/System/Library/Kernels/. out/ 2>/dev/null || true
 
-          echo "=== Collected kernel files ==="
-          ls -lah out
-
-          (cd out && shasum -a 256 kernel.* > SHA256SUMS) || true
+          if compgen -G "out/kernel.*" >/dev/null; then
+            (cd out && shasum -a 256 kernel.* > SHA256SUMS) || true
+          fi
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: xnu-kernel
           path: out/
-          if-no-files-found: warn
+          if-no-files-found: ignore
